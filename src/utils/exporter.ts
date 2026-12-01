@@ -14,6 +14,7 @@
  */
 
 import { t } from "./i18n";
+import { fixMermaidForeignObjectOverflow } from "./fix-foreign-object";
 
 export interface ExporterOptions {
   /** 获取当前 Mermaid 源码（渲染兜底时使用） */
@@ -34,6 +35,16 @@ const EXPORTER_ID_PREFIX = "id";
  * 每边需留 1px 才能避免线条被裁掉，再留 1px 余量。
  */
 export const EXPORT_PADDING = 2;
+
+/**
+ * 导出 SVG/PNG 统一字体栈。
+ *
+ * 背景：foreignObject 内 HTML 的字体在「思源页面内测量」与「<img> 栅格化渲染」
+ * 两个上下文里默认不同（页面继承思源字体，img 用 SVG 默认字体），度量差异导致
+ * 文字被 FO overflow:hidden 裁剪。显式声明系统字体栈后两边解析结果一致，
+ * 测出的 FO 尺寸与栅格化渲染严格匹配。只含系统字体，img 上下文可用。
+ */
+const EXPORT_FONT_STACK = `"Helvetica Neue", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif`;
 
 /** SVG 用户坐标下的矩形（与 DOMRect 兼容的子集） */
 export interface SvgBox {
@@ -125,14 +136,15 @@ export class Exporter {
    * @returns Blob type=image/png
    */
   async exportPNG(scale: 1 | 2 | 3 = 2): Promise<Blob> {
-    // 用**重新 render 的原始 SVG** 转 PNG（不取宿主画布 svg）：确保 viewBox 是 mermaid 精确
-    // 尺寸，避免 Visimer 画布 panZoom 包装导致 viewBox 失真 → 导出尺寸错、模糊。
+    // 用 normalize + serialize 产出和 exportSVG **完全相同**的 SVG 字符串，
+    // 然后交给 svgToPngBlob 栅格化——避免 svgElementToPngBlob 的 clone + 重设
+    // width/height 引入额外差异，保证 SVG 矢量和 PNG 位图在视觉上 1:1 对齐。
     Exporter.assertCode(this.opts.getCode());
     const svgStr = await this.renderWithRetry(this.opts.getCode());
     const root = Exporter.parseSvg(svgStr) as unknown as SVGSVGElement;
-    // 收缩 viewBox 到图形实际内容边界，去掉四周空白
     const tight = Exporter.normalizeSvgBounds(root);
-    return Exporter.svgElementToPngBlob(tight, scale);
+    const serialized = Exporter.serializeSVG(tight);
+    return Exporter.svgToPngBlob(serialized, scale);
   }
 
   // ---------- 下载 + 复制 ----------
@@ -301,6 +313,11 @@ export class Exporter {
   static normalizeSvgBounds(svgEl: SVGSVGElement, padding: number = EXPORT_PADDING): SVGSVGElement {
     const clone = svgEl.cloneNode(true) as SVGSVGElement;
     if (!clone.getAttribute("xmlns")) clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    // 显式字体栈：测量（宿主文档，继承思源页面字体）与栅格化（<img> 独立 SVG 文档，
+    // 无页面 CSS、用默认字体）必须解析到同一字体，否则文字宽度不一致 → 文字超出
+    // foreignObject 被 overflow:hidden 裁剪。svg 根显式 style 在两种上下文里都生效
+    // （继承样式永远敌不过元素自身 style），且系统字体在 <img> 中可用。
+    clone.style.fontFamily = EXPORT_FONT_STACK;
 
     const current = Exporter.readViewBox(clone);
     if (!current) return clone;
@@ -308,11 +325,22 @@ export class Exporter {
     let content: SvgBox | null = null;
     const host = document.createElement("div");
     host.setAttribute("aria-hidden", "true");
-    host.style.cssText = "position:fixed;left:-100000px;top:0;opacity:0;pointer-events:none";
+    // 关键：不用 opacity:0 / visibility:hidden——有些 Chromium 版本在这些状态下
+    // foreignObject 内部 HTML 的 scrollWidth 测量不可靠（返回 0）。
+    // 直接把 host 移出视口，保持正常渲染布局，scrollWidth 一定准确。
+    host.style.cssText = "position:fixed;left:-100000px;top:0;width:10000px;height:10000px;overflow:hidden";
     document.body.appendChild(host);
     try {
       host.appendChild(clone);
+      // 等字体 settle 后修正 foreignObject 尺寸（canvas.measureText vs DOM 渲染差导致的裁剪）
+      fixMermaidForeignObjectOverflow(clone);
+      // 临时清空 viewBox：根 SVG 的 getBBox() 在浏览器里直接返回 viewBox 值（不遍历内容），
+      // 必须清掉才能让 measureContentBox 走 children 遍历回退，把 fix 后放大的 foreignObject 算进去。
+      // 测完如果 content 无效（如 happy-dom 无 canvas），下面会恢复原始 viewBox。
+      const savedViewBox = clone.getAttribute("viewBox");
+      if (savedViewBox) clone.removeAttribute("viewBox");
       content = Exporter.measureContentBox(clone);
+      if (content === null && savedViewBox) clone.setAttribute("viewBox", savedViewBox);
     } catch {
       // 测量失败（跨环境/异常 DOM）→ 不裁剪
       content = null;
@@ -479,7 +507,13 @@ export class Exporter {
     });
   }
 
-  /** 复制 Blob 到剪贴板（优先 Clipboard API，降级 execCommand） */
+  /**
+   * 复制 Blob 到剪贴板。
+   *
+   * 优先 Clipboard API；失败时对图片做一次重试（Electron 里偶发瞬时失败），
+   * 再降级 execCommand 复制 <img>。图片 blob 绝不能走文本降级——blob.text()
+   * 会把二进制当 UTF-8 解码，粘贴出乱码。
+   */
   static async copyBlob(blob: Blob): Promise<void> {
     try {
       if (navigator.clipboard && navigator.clipboard.write) {
@@ -487,10 +521,60 @@ export class Exporter {
         return;
       }
     } catch {
-      // Clipboard API 不可用或权限拒绝
+      // Clipboard API 不可用或权限拒绝 → 重试 / 降级
+    }
+    if (blob.type.startsWith("image/")) {
+      // 重试一次（剪贴板偶发瞬时失败：焦点切换 / 权限竞态）
+      await new Promise((r) => setTimeout(r, 120));
+      try {
+        if (navigator.clipboard && navigator.clipboard.write) {
+          await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+          return;
+        }
+      } catch {
+        // 仍失败 → execCommand 降级
+      }
+      if (Exporter.fallbackCopyImage(blob)) return;
+      throw new Error(t("export.copyImageFailed"));
     }
     const text = await blob.text();
     Exporter.fallbackCopyText(text);
+  }
+
+  /**
+   * execCommand('copy') 复制图片的降级方案：
+   * 隐藏 contenteditable 容器 + data URI <img>，选中后复制。
+   * Chromium 会把选中内容以 text/html（含 data URI）写入剪贴板。
+   */
+  private static fallbackCopyImage(blob: Blob): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const container = document.createElement("div");
+        container.contentEditable = "true";
+        container.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+        const img = document.createElement("img");
+        img.src = String(reader.result);
+        container.appendChild(img);
+        document.body.appendChild(container);
+        try {
+          const range = document.createRange();
+          range.selectNode(img);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          const ok = document.execCommand("copy");
+          sel?.removeAllRanges();
+          resolve(ok);
+        } catch {
+          resolve(false);
+        } finally {
+          container.remove();
+        }
+      };
+      reader.onerror = () => resolve(false);
+      reader.readAsDataURL(blob);
+    });
   }
 
   /** execCommand('copy') 降级方案 */

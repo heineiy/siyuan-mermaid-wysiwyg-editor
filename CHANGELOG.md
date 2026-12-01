@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 / 2026-12-01
+
+- 修复：节点标签文字被裁剪（Mermaid canvas.measureText 与 DOM 实际渲染宽度不一致，尤其中文场景）；新增渲染后 DOM 实测 scrollWidth 的 foreignObject 尺寸修正模块，三条路径（Visimer 画布、只读预览、PNG/SVG 导出）均已接入
+
+- Fix: node label text clipped/truncated (Mermaid's canvas.measureText differs from actual DOM rendering width, especially for Chinese fonts); new post-render DOM scrollWidth-based foreignObject sizing fix wired into all three paths — Visimer canvas, read-only preview, and PNG/SVG export
+
 ## v0.5.0 / 2026-10-26
 
 - 改进：导出/复制的 PNG、SVG 按图形实际边界裁剪，四周不再有大片空白

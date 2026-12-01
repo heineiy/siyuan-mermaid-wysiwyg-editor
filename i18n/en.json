@@ -53,5 +53,6 @@
   "export.mermaidUnavailable": "mermaid module unavailable",
   "export.svgInvalid": "Invalid SVG returned; cannot export",
   "export.svgLoadFailed": "SVG failed to load",
-  "export.blobNull": "Export failed: canvas returned an empty image"
+  "export.blobNull": "Export failed: canvas returned an empty image",
+  "export.copyImageFailed": "Copy to clipboard failed. Use 'Download PNG' instead."
 }

@@ -33,6 +33,8 @@
 import type { AdapterOptions, DiagramAdapter } from "./registry";
 import mermaid from "mermaid";
 import { buildExportDropdown } from "../utils/exporter-ui";
+import { fixMermaidForeignObjectOverflow } from "../utils/fix-foreign-object";
+import { makeMermaidInitConfig } from "../utils/mermaid-config";
 import { t } from "../utils/i18n";
 
 /** 渲染结果：只读 SVG 字符串。 */
@@ -74,7 +76,7 @@ const nextRenderId = (): string => `mermaid-readonly-${++renderSeq}`;
  * - 第 3 参数 container 传给 mermaid.render → 临时 DOM 锁死在容器内。
  */
 const defaultRenderer: ReadonlyRenderer = async (id, code, container) => {
-  mermaid.initialize({ startOnLoad: false });
+  mermaid.initialize(makeMermaidInitConfig());
   const { svg } = await mermaid.render(id, code, container);
   return { svg };
 };
@@ -294,6 +296,8 @@ export class ReadOnlyAdapter implements DiagramAdapter {
         return;
       }
       this.previewSlot.innerHTML = svg;
+      // 后处理 foreignObject：让文字精确适配容器尺寸
+      fixMermaidForeignObjectOverflow(this.previewSlot);
       this.setStatus("ok");
       // render 成功 → 说明代码合法 → 写回思源
       this.onGraphChangeRef?.(code);

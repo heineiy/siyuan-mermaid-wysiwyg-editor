@@ -13,6 +13,7 @@
 import mermaid from "mermaid";
 import type { BackendFactory, RenderBackend, RenderBackendOptions } from "./backend";
 import { buildExportDropdown } from "../utils/exporter-ui";
+import { fixMermaidForeignObjectOverflow } from "../utils/fix-foreign-object";
 import { t } from "../utils/i18n";
 import {
   MermaidWysiwygEditor,
@@ -166,8 +167,14 @@ export class VisimerBackend implements RenderBackend {
     // toggle 按钮加到最右（buildCanvasToolbar 会加 spacer push 到右）
     layout.toolbar.appendChild(toggleCodeBtn);
 
-    // 6. 状态指示器订阅 render 事件
+    // 6. 状态指示器订阅 render 事件 + foreignObject 溢出修复
     view.on("render", () => {
+      // 先做 foreignObject DOM 尺寸修复（必须在 SVG 已挂到 DOM 后）
+      const svg = layout.canvasSlot.querySelector("svg");
+      if (svg) {
+        fixMermaidForeignObjectOverflow(svg as SVGSVGElement);
+      }
+
       if (!this.statusLabel) {
         return;
       }

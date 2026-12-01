@@ -53,5 +53,6 @@
   "export.mermaidUnavailable": "mermaid 模块不可用",
   "export.svgInvalid": "未返回有效的 SVG，无法导出",
   "export.svgLoadFailed": "SVG 加载失败",
-  "export.blobNull": "导出失败：canvas 返回空图片"
+  "export.blobNull": "导出失败：canvas 返回空图片",
+  "export.copyImageFailed": "复制到剪贴板失败，请改用「下载 PNG」"
 }
