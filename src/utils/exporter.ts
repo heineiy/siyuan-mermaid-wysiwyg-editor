@@ -318,6 +318,10 @@ export class Exporter {
     // foreignObject 被 overflow:hidden 裁剪。svg 根显式 style 在两种上下文里都生效
     // （继承样式永远敌不过元素自身 style），且系统字体在 <img> 中可用。
     clone.style.fontFamily = EXPORT_FONT_STACK;
+    // 剥离宿主画布的 panZoom transform：从画布 SVG 直接导出时根节点带有
+    // translate(...) scale(0.1x) 的缩放状态，序列化后独立打开会让整个图
+    // 缩成 microscopic（文字 1-2px，看起来"只有结构没有文字"）。
+    clone.style.transform = "";
 
     const current = Exporter.readViewBox(clone);
     if (!current) return clone;
@@ -475,6 +479,11 @@ export class Exporter {
     if (root.getAttribute("width")?.includes("px")) w = parseFloat(root.getAttribute("width")!.replace("px", ""));
     if (root.getAttribute("height")?.includes("px")) h = parseFloat(root.getAttribute("height")!.replace("px", ""));
 
+    // 画布尺寸钳制：超大图 × scale 会超过 Chromium canvas 单边上限（16384px），
+    // 超限时 canvas.toBlob 返回 null → "canvas 返回空图片"。自动降低倍率适配。
+    const MAX_CANVAS_SIDE = 16384;
+    const effScale = Math.min(scale, MAX_CANVAS_SIDE / Math.max(w, h));
+
     // 2. base64 编码为 data URI（避免 URL 长度限制）
     const svgWithNs = root.outerHTML;
     const b64 = btoa(unescape(encodeURIComponent(svgWithNs)));
@@ -491,8 +500,8 @@ export class Exporter {
     await loaded;
 
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
+    canvas.width = Math.round(w * effScale);
+    canvas.height = Math.round(h * effScale);
     const ctx = canvas.getContext("2d")!;
     // 白色背景（SVG 可能透明）
     ctx.fillStyle = "#ffffff";

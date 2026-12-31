@@ -247,3 +247,69 @@ describe("VisimerBackend 真实组装", () => {
     expect(view2.destroyCalls).toBe(0);
   });
 });
+
+describe("多行指令折叠（2026-12-30 bugfix：core 解析器不支持多行指令）", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const MULTILINE = [
+    "%%{init: {'theme': 'base', 'themeVariables': {",
+    "  'primaryColor': '#4f46e5'",
+    "}, 'flowchart': {'useMaxWidth': false}}}%%",
+    "flowchart TD",
+    "  A --> B",
+  ].join("\n");
+  const COLLAPSED =
+    "%%{init: {'theme': 'base', 'themeVariables': { 'primaryColor': '#4f46e5' }, 'flowchart': {'useMaxWidth': false}}}%%\nflowchart TD\n  A --> B";
+
+  it("splitLeadingDirective：多行指令折叠成单行，body 不变", async () => {
+    const { splitLeadingDirective } = await import("./visimer-backend");
+    const r = splitLeadingDirective(MULTILINE);
+    expect(r.collapsed).toBe(true);
+    expect(r.collapsedCode).toBe(COLLAPSED);
+    expect(r.collapsedDirective).toBe(COLLAPSED.split("\n")[0]);
+    expect(r.multilineDirective).toBe(MULTILINE.split("\n").slice(0, 3).join("\n"));
+  });
+
+  it("单行指令 / 无指令代码不折叠", async () => {
+    const { splitLeadingDirective } = await import("./visimer-backend");
+    expect(splitLeadingDirective("%%{init: {'theme':'dark'}}%%\nflowchart TD\n A-->B").collapsed).toBe(false);
+    expect(splitLeadingDirective("flowchart TD\n A-->B").collapsed).toBe(false);
+    // 未闭合指令不折叠
+    expect(splitLeadingDirective("%%{init: {\n a: 1\n").collapsed).toBe(false);
+  });
+
+  it("init 把折叠后的代码传给编辑器（含多行指令场景）", async () => {
+    const { VisimerBackend } = await import("./visimer-backend");
+    const backend = new VisimerBackend({ mermaidInstance: mockMermaid as unknown as typeof import("mermaid").default });
+    await backend.init(MULTILINE, { container: makeContainer(), onGraphChange: vi.fn() });
+    expect(mocks.editorCtor).toHaveBeenCalledExactlyOnceWith({ code: COLLAPSED });
+  });
+
+  it("editor change 写回时还原原始多行指令排版", async () => {
+    const { VisimerBackend } = await import("./visimer-backend");
+    const backend = new VisimerBackend({ mermaidInstance: mockMermaid as unknown as typeof import("mermaid").default });
+    const onGraphChange = vi.fn();
+    await backend.init(MULTILINE, { container: makeContainer(), onGraphChange });
+
+    const editor = mocks.editorCtor.mock.results[0]?.value as InstanceType<typeof mocks.MockEditor>;
+    const edited = COLLAPSED.replace("A --> B", "A --> B --> C");
+    editor.emitChange(edited);
+    expect(onGraphChange).toHaveBeenCalledExactlyOnceWith(
+      MULTILINE.replace("A --> B", "A --> B --> C"),
+    );
+  });
+
+  it("用户改了指令本身 → 尊重编辑结果原样写回（不还原）", async () => {
+    const { VisimerBackend } = await import("./visimer-backend");
+    const backend = new VisimerBackend({ mermaidInstance: mockMermaid as unknown as typeof import("mermaid").default });
+    const onGraphChange = vi.fn();
+    await backend.init(MULTILINE, { container: makeContainer(), onGraphChange });
+
+    const editor = mocks.editorCtor.mock.results[0]?.value as InstanceType<typeof mocks.MockEditor>;
+    const userEditedDirective = COLLAPSED.replace("'theme': 'base'", "'theme': 'dark'");
+    editor.emitChange(userEditedDirective);
+    expect(onGraphChange).toHaveBeenCalledExactlyOnceWith(userEditedDirective);
+  });
+});

@@ -65,6 +65,44 @@ describe("detectDiagramType：Mermaid 首行类型判定", () => {
     expect(detectDiagramType("")).toBeNull();
     expect(detectDiagramType("   \n \t\n")).toBeNull();
   });
+
+  it("多行 %%{init}%% 指令块整体跳过（2026-12-29 bugfix：曾误判 header）", () => {
+    const code = [
+      "%%{init: {'theme': 'base', 'themeVariables': {",
+      "  'primaryColor': '#4f46e5',",
+      "  'fontSize': '14px'",
+      "}, 'flowchart': {'useMaxWidth': false}}}%%",
+      "flowchart TD",
+      "  A-->B",
+    ].join("\n");
+    expect(detectDiagramType(code)).toBe("flowchart");
+  });
+
+  it("多行指令后紧跟图类型的各种形态（含注释/空行穿插）", () => {
+    const code = [
+      "%%{init: {",
+      "  a: 1",
+      "}%%",
+      "",
+      "%% 普通注释行",
+      "  ",
+      "sequenceDiagram",
+      "  A->>B: hi",
+    ].join("\n");
+    expect(detectDiagramType(code)).toBe("sequence");
+  });
+
+  it("单行指令照常跳过（回归保护）", () => {
+    expect(detectDiagramType("%%{init: {'theme':'dark'}%%\nflowchart LR\n A-->B")).toBe("flowchart");
+  });
+
+  it("YAML frontmatter（--- 块）跳过后正确判定", () => {
+    expect(detectDiagramType("---\ntitle: x\n---\nflowchart TD\n A-->B")).toBe("flowchart");
+  });
+
+  it("指令块吞掉整个输入（未闭合指令）→ null", () => {
+    expect(detectDiagramType("%%{init: {\n  a: 1\n")).toBeNull();
+  });
 });
 
 describe("isKnownDiagramType / KNOWN_DIAGRAM_TYPES", () => {

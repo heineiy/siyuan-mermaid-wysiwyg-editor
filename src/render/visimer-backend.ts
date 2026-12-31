@@ -34,6 +34,59 @@ const SHAPES: Array<{ id: ShapeId; label: string }> = [
   { id: "circle", label: "shape.circle" },
 ];
 
+/**
+ * 把多行前导指令块折叠成单行。
+ *
+ * 为什么（2026-12-30 bugfix）：@visimer/core 的 CST 解析器不支持**多行**
+ * `%%{init: {...}%%` 指令——含多行指令的代码 typeInfo 返回 null，编辑引擎
+ * 完全瘫痪（无实体模型 → 点击/连线/改 label 全部无效，flowchart 工具按钮
+ * 不出现）。单行指令则解析正常。
+ *
+ * 折叠只影响空行/缩进（指令内容不变），mermaid 渲染语义完全一致。
+ * 返回的 multilineDirective 用于写回时还原用户原始排版。
+ */
+export interface CollapsedDirective {
+  /** 折叠后的完整代码（喂给编辑器）。 */
+  collapsedCode: string;
+  /** 折叠后的单行指令（含 `%%{`...`}%%`）。 */
+  collapsedDirective: string;
+  /** 原始多行指令原文（写回还原用）。collapsed=false 时为 ""。 */
+  multilineDirective: string;
+  /** 是否发生了折叠。 */
+  collapsed: boolean;
+}
+
+export function splitLeadingDirective(code: string): CollapsedDirective {
+  const noOp: CollapsedDirective = {
+    collapsedCode: code,
+    collapsedDirective: "",
+    multilineDirective: "",
+    collapsed: false,
+  };
+  const start = code.indexOf("%%{");
+  if (start !== 0) return noOp;
+  const end = code.indexOf("}%%", start);
+  if (end < 0) return noOp;
+  const block = code.slice(start, end + 3);
+  if (!block.includes("\n")) return noOp;
+  const collapsedBlock = block.replace(/\s*\n\s*/g, " ");
+  return {
+    collapsedCode: collapsedBlock + code.slice(end + 3),
+    collapsedDirective: collapsedBlock,
+    multilineDirective: block,
+    collapsed: true,
+  };
+}
+
+/**
+ * 写回还原：编辑器输出的是单行指令版本；若指令未被用户改动（前缀原样），
+ * 还原成原始多行排版写回思源；用户改了指令本身则尊重编辑结果原样写回。
+ */
+export function restoreMultilineDirective(newCode: string, d: CollapsedDirective): string {
+  if (!d.collapsed || !newCode.startsWith(d.collapsedDirective)) return newCode;
+  return d.multilineDirective + newCode.slice(d.collapsedDirective.length);
+}
+
 const PARTICIPANTS: Array<{ id: ParticipantType; label: string }> = [
   { id: "actor", label: "participant.actor" },
   { id: "participant", label: "participant.participant" },
@@ -57,6 +110,13 @@ export class VisimerBackend implements RenderBackend {
   private readonly showCodePanelByDefault: boolean;
   private view: MermaidCanvasView | null = null;
   private editor: MermaidWysiwygEditor | null = null;
+  /** 多行指令折叠信息（init 时捕获，写回/导出还原用）。 */
+  private directive: CollapsedDirective = {
+    collapsedCode: "",
+    collapsedDirective: "",
+    multilineDirective: "",
+    collapsed: false,
+  };
   private codeMirror: MermaidCodeMirror | null = null;
   private offChange: (() => void) | null = null;
   /** 代码面板容器（用于 toggle 显隐）。 */
@@ -78,12 +138,16 @@ export class VisimerBackend implements RenderBackend {
     opts.container.innerHTML = "";
 
     // 1. headless 编辑引擎
-    const editor = new MermaidWysiwygEditor({ code });
+    // 多行指令折叠成单行再喂编辑器（core 解析器不支持多行指令，typeInfo 会变 null
+    // 导致编辑功能瘫痪）；写回时还原原始多行格式，保持用户文档排版不变。
+    const split = splitLeadingDirective(code);
+    this.directive = split;
+    const editor = new MermaidWysiwygEditor({ code: split.collapsedCode });
     this.editor = editor;
 
     // 画布编辑 → 文本回推 → sync.ts 防抖写回思源
     this.offChange = editor.on("change", ({ code: newCode }) => {
-      opts.onGraphChange(newCode);
+      opts.onGraphChange(restoreMultilineDirective(newCode, split));
     });
 
     // 2. 构建布局：[canvas工具栏] + [canvas 左 | code 右] + [底部状态栏]
@@ -393,7 +457,11 @@ export class VisimerBackend implements RenderBackend {
 
     // --- 导出 dropdown（共用 exporter-ui 工厂函数） ---
     // 取 editor 的当前 mermaid 源码。editor 无 getCode()，正确 API 是 code getter（或 getText()）。
-    const codeFn = () => (editor as any).code ?? (editor as any).getText?.() ?? "";
+    // 单行指令还原回原始多行格式，与写回思源的内容保持一致。
+    const codeFn = () => {
+      const raw = (editor as any).code ?? (editor as any).getText?.() ?? "";
+      return restoreMultilineDirective(raw, this.directive);
+    };
     const typeFn = () => (editor as any).result?.typeInfo?.id ?? "diagram";
     // 优先取画布里已渲染的 SVG 节点直接导出（无需重新 mermaid.render，参考 copyAsImage）
     const svgElFn = () => {
@@ -531,6 +599,12 @@ export class VisimerBackend implements RenderBackend {
     this.toolbar = null;
     this.codePane = null;
     this.statusLabel = null;
+    this.directive = {
+      collapsedCode: "",
+      collapsedDirective: "",
+      multilineDirective: "",
+      collapsed: false,
+    };
   }
 }
 

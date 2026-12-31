@@ -88,10 +88,14 @@ export function fixMermaidForeignObjectOverflow(
     fo.setAttribute("height", String(newH));
 
     // === 2b. 找 label 组 <g class="label"> 并更新 transform ===
-    // label 组是 foreignObject 的 parentElement（通常是 <g class="label">）
+    // label 组是 foreignObject 的 parentElement（通常是 <g class="label">）。
+    // 注意：**只处理 class="label"**——节点/边 label。cluster（子图）标题的
+    // 父组是 <g class="cluster-label">，其 transform 是 translate(绝对x, 绝对y)
+    // 定位而非 translate(-w/2,-h/2) 居中形式，套用居中改写会把子图标题
+    // 拽到负坐标（PNG 导出时全部堆叠到图左上角，2026-12-30 bugfix）。
     const labelGroup = fo.parentElement as SVGGElement | null;
     let transformUpdated = false;
-    if (labelGroup && labelGroup.tagName === "g") {
+    if (labelGroup && labelGroup.tagName === "g" && labelGroup.classList.contains("label")) {
       // label 组的 transform 是 translate(-bbox.w/2, -bbox.h/2)
       // 我们需要根据新的 bbox 更新它
       // 但 translate 是相对于父节点（节点 rect 中心）的偏移，所以要重新算

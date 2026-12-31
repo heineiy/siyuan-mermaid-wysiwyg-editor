@@ -7,8 +7,10 @@
  * 3. 未知 / 无法识别类型 → 兜底只读 + 提示（kind: "unknown"）。
  *
  * 类型检测健壮性：
- * - 用 @visimer/core 的 scanLines + classifyLines 正确提取 header line——自动跳过
- *   %%{init/config/directive: ...}%% frontmatter、空行、注释行等前导噪声行；
+ * - 用本文件 findHeaderLine 正确提取 header line——跳过 YAML frontmatter、
+ *   **多行** %%{init/config/directive: ...}%% 指令块（Visimer 的 classifyLines
+ *   只支持单行指令，多行指令曾导致全部误路由到只读，2026-12-29 bugfix）、
+ *   单行指令、空行、注释行；
  * - 再用 Visimer 的 detectDiagramType 做类型归一化（"flowchart LR" → "flowchart"，
  *   "sequenceDiagram" → "sequence"，"classDiagram-v2" → "class"）；
  * - 未知类型 fallback 到 header line 的第一个 token（供上层展示原始类型名）；
@@ -23,9 +25,7 @@ import type { AdapterRegistry, DiagramAdapter } from "./registry";
 import { t } from "../utils/i18n";
 import {
   DIAGRAM_TYPES,
-  classifyLines,
   detectDiagramType as visimerDetect,
-  scanLines,
 } from "@visimer/core";
 
 /**
@@ -43,12 +43,10 @@ import {
  *   "" / "\n\n"                            → null
  */
 export function detectDiagramType(code: string): string | null {
-  const lines = scanLines(code);
-  const { headerIndex } = classifyLines(lines);
-  if (headerIndex < 0 || headerIndex >= lines.length) {
+  const headerLine = findHeaderLine(code);
+  if (!headerLine) {
     return null; // 全空 / 无 header
   }
-  const headerLine = lines[headerIndex]!.text.trim();
   // 尝试 Visimer 归一化
   const info = visimerDetect(headerLine);
   if (info) {
@@ -63,13 +61,51 @@ export function detectDiagramType(code: string): string | null {
  * 同样跳过 frontmatter / 空行 / 注释。
  */
 function detectHeaderToken(code: string): string | null {
-  const lines = scanLines(code);
-  const { headerIndex } = classifyLines(lines);
-  if (headerIndex < 0 || headerIndex >= lines.length) {
-    return null;
+  const headerLine = findHeaderLine(code);
+  return headerLine?.split(/\s+/, 1)[0] ?? null;
+}
+
+/**
+ * 跳过前导噪声行（YAML frontmatter / 多行 %%{...}%% 指令块 / 空行 / 注释行），
+ * 返回第一个真正内容行（已 trim）。找不到返回 null。
+ *
+ * 为什么不用 @visimer/core 的 scanLines + classifyLines（2026-12-29 bugfix）：
+ * 它们只正确跳过**单行** `%%{init: {...}%%` 指令。用户真实场景里 init 指令
+ * 常横跨多行（themeVariables 每个字段一行），后续行（如 `'primaryColor': ...`）
+ * 会被误判为 header line → 类型检测返回未知 → 所有带多行指令的图被错误路由
+ * 到 ReadOnlyAdapter（只读降级），永远进不了可视化画布。
+ *
+ * 指令语法：`%%{` 开始，`}%%` 结束（可同行闭合也可跨行）。
+ * 注释行：`%%` 开头但非 `%%{`。
+ */
+export function findHeaderLine(code: string): string | null {
+  const lines = code.split("\n");
+  let i = 0;
+
+  // 跳过 YAML frontmatter（首行 --- 到闭合 ---）
+  if (lines[0]?.trim() === "---") {
+    i = 1;
+    while (i < lines.length && lines[i]?.trim() !== "---") i++;
+    i++; // 越过闭合 ---
   }
-  const headerLine = lines[headerIndex]!.text.trim();
-  return headerLine.split(/\s+/, 1)[0] ?? null;
+
+  let inDirective = false;
+  for (; i < lines.length; i++) {
+    const t = lines[i]!.trim();
+    if (inDirective) {
+      if (t.includes("}%%")) inDirective = false;
+      continue;
+    }
+    // 指令行检查必须先于注释行检查——%%{... 也以 %% 开头！
+    if (t.startsWith("%%{")) {
+      // 单行闭合（同行含 }%%）直接跳过；否则进入跨行指令模式
+      if (!t.includes("}%%")) inDirective = true;
+      continue;
+    }
+    if (t === "" || t.startsWith("%%") || t.startsWith("#")) continue;
+    return t;
+  }
+  return null;
 }
 
 /**
